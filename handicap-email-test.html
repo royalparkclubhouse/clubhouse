@@ -1,0 +1,113 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Clubhouse handicap email test</title><style>body{font:18px Arial;color:#184c37;background:#f2f5f1;max-width:750px;margin:20px auto;padding:20px}input,button{font:inherit;padding:12px;margin:10px 0;box-sizing:border-box;width:100%}button{background:#184c37;color:white;border:0;border-radius:8px}canvas{width:100%;height:auto;border:1px solid #ccd6ce}#status{white-space:pre-wrap}</style></head><body><h1>Clubhouse JSON + handicap email test</h1><p>This sends a clearly labelled test copy of an existing completed round. It does not import data, alter handicaps, complete a round or start Presentation.</p><label>Existing completed round JSON<input id="testFile" type="file" accept=".json,application/json"></label><label>Private Clubhouse access code<input id="testCode" type="password" autocomplete="off"></label><button id="testSend" data-mail-send>Send test email with both attachments</button><p id="status" role="status">Choose the latest completed JSON to test.</p><div id="preview"></div><script>
+// Render only the closing table from the exact JSON being submitted.
+function handicapRowsFromJson(json){
+ const data=JSON.parse(json),r=data&&data.round,source=r&&r.currentHandicapsAfterRound;
+ if(!r||!/^\d{4}-\d{2}-\d{2}$/.test(String(r.date||''))||!Array.isArray(source)||!source.length||source.length>200)throw new Error('The saved JSON has no valid closing handicap table.');
+ const ids=new Set(),names=new Set();
+ const rows=source.map(p=>{
+  const id=String(p.playerId||'').trim(),name=String(p.name||'').trim(),handicap=Number(p.current);
+  if(!id||!name||name.length>100||p.current===null||p.current===''||!Number.isFinite(handicap)||!Number.isInteger(handicap)||ids.has(id)||names.has(name.toLowerCase()))throw new Error('The saved JSON has an invalid or duplicate handicap row.');
+  ids.add(id);names.add(name.toLowerCase());return {id,name,handicap};
+ });
+ rows.sort((a,b)=>a.name.localeCompare(b.name,'en',{sensitivity:'base'}));
+ return {date:r.date,competition:String(r.competition||'Round'),players:rows};
+}
+function handicapDateLabel(date){
+ const [year,month,day]=date.split('-').map(Number);
+ return day+' '+['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][month-1]+' '+year;
+}
+function drawClosingHandicapReport(report,canvas){
+ const x=canvas.getContext('2d');if(!x)throw new Error('This device cannot create the handicap image.');
+ const n=report.players.length,cols=n<=45?3:n<=60?4:5,rows=Math.ceil(n/cols),rowH=Math.max(48,Math.min(60,785/rows));
+ const top=295,footerY=Math.max(1120,top+rows*rowH+35);
+ canvas.width=1800;canvas.height=footerY+130;
+ const G='#184c37',G2='#24684c',Gold='#c8a44d',Ink='#18211c',White='#fff';
+ x.fillStyle='#f2f5f1';x.fillRect(0,0,canvas.width,canvas.height);
+ const rr=(a,b,w,h,r,fill)=>{x.beginPath();x.roundRect(a,b,w,h,r);x.fillStyle=fill;x.fill()};
+ const txt=(s,a,b,font,color,align='left')=>{x.font=font;x.fillStyle=color;x.textAlign=align;x.textBaseline='middle';x.fillText(String(s),a,b)};
+ rr(45,35,1710,210,26,G);
+ txt('OLD FARTS GOLF CLUB',900,92,'bold 58px Arial',White,'center');
+ txt('CLUBHOUSE - ALL PLAYER HANDICAPS',900,151,'bold 31px Arial',Gold,'center');
+ txt('Competition Date: '+handicapDateLabel(report.date),900,207,'bold 33px Arial',White,'center');
+ const margin=55,gap=22,colW=(1690-gap*(cols-1))/cols,baseFont=cols<=3?27:cols===4?23:20;
+ for(let col=0;col<cols;col++){
+  const cx=margin+col*(colW+gap);rr(cx,top-42,colW,42,10,G2);
+  txt('PLAYER',cx+18,top-21,'bold 19px Arial',White);txt('H/C',cx+colW-20,top-21,'bold 19px Arial',White,'right');
+  for(let row=0;row<rows;row++){
+   const i=col*rows+row;if(i>=n)continue;const p=report.players[i],y=top+row*rowH,label=(i+1)+'. '+p.name;
+   x.fillStyle=row%2?White:'#f7faf7';x.fillRect(cx,y,colW,rowH-2);
+   let size=baseFont;x.font=size+'px Arial';while(x.measureText(label).width>colW-95&&size>12){size--;x.font=size+'px Arial'}
+   if(x.measureText(label).width>colW-95)throw new Error('A player name is too long for the handicap image.');
+   txt(label,cx+15,y+(rowH-2)/2,size+'px Arial',Ink);
+   txt((p.handicap>0?'+':'')+p.handicap,cx+colW-18,y+(rowH-2)/2,'bold '+(baseFont+2)+'px Arial',G,'right');
+  }
+ }
+ rr(45,footerY,1710,85,15,Gold);
+ txt('Closing handicaps after this round | '+n+' players',900,footerY+31,'bold 25px Arial',Ink,'center');
+ txt('Source: the same submitted round JSON. GJD frozen handicaps remain separate.',900,footerY+62,'20px Arial',Ink,'center');
+ return canvas;
+}
+function createClosingHandicapPng(json){
+ const canvas=document.createElement('canvas');drawClosingHandicapReport(handicapRowsFromJson(json),canvas);
+ const url=canvas.toDataURL('image/png');if(!url.startsWith('data:image/png;base64,'))throw new Error('Unable to create the handicap image.');
+ const base64=url.slice('data:image/png;base64,'.length);
+ if(!base64||base64.length>3000000)throw new Error('The handicap image is too large to send.');
+ return base64;
+}
+
+const CLUBHOUSE_EMAIL_URL='https://script.google.com/macros/s/AKfycbwBaCihevwVMsEXA38SiwLhvSpiymLSyOtQXUT9feSfzUOHxRrhBGQXwsf3LcQEwLSE/exec';
+let mailRequest=null;
+function acceptedMailOrigin(value){
+  try{const u=new URL(value);return u.protocol==='https:'&&(u.hostname==='script.google.com'||u.hostname==='script.googleusercontent.com'||u.hostname.endsWith('.script.googleusercontent.com')||/^[a-z0-9-]+-script\.googleusercontent\.com$/.test(u.hostname))}catch(e){return false}
+}
+function mailAcknowledged(state){return !!(state?.emailJson&&state?.emailReceipt?.ok&&state.emailReceipt.json===state.emailJson&&(!state.emailRequiresHandicapReport||state.emailReceipt.handicapReportAttached===true))}
+function mailStatus(id,text){const el=document.getElementById(id);if(el)el.textContent=text}
+function mailControls(busy){document.querySelectorAll('[data-mail-send]').forEach(b=>b.disabled=busy)}
+window.addEventListener('message',e=>{
+  const r=e.data,q=mailRequest;
+  if(!q||!acceptedMailOrigin(e.origin)||!r||r.type!=='CLUBHOUSE_EMAIL_RECEIPT'||r.nonce!==q.nonce)return;
+  clearTimeout(q.timer);mailRequest=null;
+  r.ok?q.resolve(r):q.reject(new Error(r.error||'Google did not accept the email.'));
+});
+function postRoundMail(json,code,handicapPng){
+  if(mailRequest)return Promise.reject(new Error('A sending request is already in progress.'));
+  return new Promise((resolve,reject)=>{
+    const nonce=crypto.randomUUID(),iframe=document.createElement('iframe'),form=document.createElement('form');
+    iframe.name='clubhouse-mail-'+nonce;iframe.hidden=true;iframe.title='Clubhouse email response';document.body.appendChild(iframe);
+    form.method='post';form.action=CLUBHOUSE_EMAIL_URL;form.target=iframe.name;form.hidden=true;
+    for(const [name,value] of Object.entries({json,accessCode:code,nonce,handicapPng:handicapPng||'',handicapReportRequired:'1'})){const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;form.appendChild(input)}
+    document.body.appendChild(form);
+    const cleanup=()=>{form.remove();iframe.remove()};
+    mailRequest={nonce,resolve:r=>{cleanup();resolve(r)},reject:e=>{cleanup();reject(e)},timer:setTimeout(()=>{
+      mailRequest=null;cleanup();reject(new Error('No confirmation received. Your round is saved. Check the inbox; Retry uses the same file to prevent a duplicate.'));
+    },60000)};
+    try{form.submit();form.remove()}catch(e){clearTimeout(mailRequest.timer);mailRequest=null;cleanup();reject(e)}
+  });
+}
+
+let testJson=null,testPng=null,testBusy=false;
+const status=document.getElementById('status'),fileInput=document.getElementById('testFile');
+fileInput.addEventListener('change',()=>{testJson=null;testPng=null;document.getElementById('preview').textContent='';status.textContent='Ready to test the selected file.'});
+document.getElementById('testSend').addEventListener('click',async()=>{
+ if(testBusy)return;
+ testBusy=true;mailControls(true);fileInput.disabled=true;
+ try{
+  const code=document.getElementById('testCode').value;
+  if(!code)throw new Error('Enter the private Clubhouse access code.');
+  if(!testJson){
+   const file=fileInput.files[0];if(!file)throw new Error('Choose an existing completed round JSON.');
+   const payload=JSON.parse(await file.text());
+   if(!payload.appVersion||!payload.round||!payload.round.results||payload.round.roundStatus==='CANCELLED_NO_PLAY')throw new Error('Choose a completed Clubhouse round JSON.');
+   payload.emailConnectionTest=true;payload.emailConnectionTestId=crypto.randomUUID();
+   testJson=JSON.stringify(payload,null,2);
+   const canvas=document.createElement('canvas');drawClosingHandicapReport(handicapRowsFromJson(testJson),canvas);document.getElementById('preview').replaceChildren(canvas);
+   testPng=canvas.toDataURL('image/png').split(',')[1];
+  }
+  status.textContent='Sending test JSON and closing-handicap image. Keep this page open…';
+  const receipt=await postRoundMail(testJson,code,testPng);
+  if(receipt.handicapReportAttached!==true)throw new Error('The email service did not confirm the PNG. Ensure the updated Code.gs is deployed before retrying.');
+  status.textContent=receipt.duplicate?'PASS: Google confirms this exact test was already sent with its PNG. No duplicate email.':'PASS: Google accepted both attachments. Check Robbie’s inbox for the TEST email, JSON and PNG.';
+ }catch(error){status.textContent=error.message+' Check the inbox before retrying if submission was uncertain.'}
+ finally{testBusy=false;mailControls(false);fileInput.disabled=false}
+});
+</script></body></html>
